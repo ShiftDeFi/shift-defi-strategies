@@ -23,6 +23,8 @@ contract LiveUpgradeProdVaultBaseTest is LiveTimelockUpgradeBase {
 
     function _setUpProxies() internal override {
         proxies.morphoVault.push(MORPHO_VAULT_USDC);
+        proxies.morphoCore = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
+        proxies.morphoAdapterFactory = 0x9a1B378C43BA535cDB89934230F0D3890c51C0EB;
     }
 
     /// @dev Scheduled in tx 0x07bdb8fde2fdcdcdcf7c5125334568b95daa1762960604910f9fc72cc47f7a4a.

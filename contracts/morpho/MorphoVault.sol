@@ -14,6 +14,10 @@ import {Errors} from "@shift-defi/core/libraries/Errors.sol";
 import {IMorphoVault} from "../interfaces/IMorphoVault.sol";
 
 import {IAngleMerkleDistributor} from "../dependencies/angle/IAngleMerkleDistributor.sol";
+import {IMorphoCore} from "../dependencies/morpho/IMorphoCore.sol";
+import {IMorphoMarketV1AdapterV2} from "../dependencies/morpho/IMorphoMarketV1AdapterV2.sol";
+import {IMorphoMarketV1AdapterV2Factory} from "../dependencies/morpho/IMorphoMarketV1AdapterV2Factory.sol";
+import {IMorphoVaultV2} from "../dependencies/morpho/IMorphoVaultV2.sol";
 
 contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault {
     using Math for uint256;
@@ -27,6 +31,18 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
 
     /// @notice Role for the Merkle claimer
     bytes32 private constant MERKLE_CLAIMER_ROLE = keccak256("MERKLE_CLAIMER_ROLE");
+
+    /// @notice Role allowed to update the adapter and market registry
+    bytes32 private constant REGISTRY_MANAGER_ROLE = keccak256("REGISTRY_MANAGER_ROLE");
+
+    /// @dev Scale of the Morpho vault's `forceDeallocatePenalty` (WAD)
+    uint256 private constant FORCE_DEALLOCATE_PENALTY_SCALE = 1e18;
+
+    /// @notice Morpho Blue core holding the vault adapters' markets
+    IMorphoCore public immutable MORPHO_CORE;
+
+    /// @notice Morpho market adapter factory used to verify adapters
+    IMorphoMarketV1AdapterV2Factory public immutable MORPHO_ADAPTER_FACTORY;
 
     /// @notice The Morpho vault address
     address public morphoVault;
@@ -43,13 +59,23 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
     /// @notice The last recorded value of vault token amount * share price
     uint256 public lastAssetsValue;
 
+    /// @notice The adapters and markets exit force-deallocates from, in order
+    AdapterMarket[] internal adapterMarkets;
+
     struct SlippageParams {
         uint256 enterMaxSlippage;
         uint256 exitMaxSlippage;
         uint256 emergencyExitMaxSlippage;
     }
 
-    constructor() {
+    /// @dev Chain-wide Morpho addresses are immutables so that upgrading a live proxy needs no reinitializer.
+    /// @param morphoCore The Morpho Blue core address
+    /// @param adapterFactory The Morpho market adapter factory address
+    constructor(address morphoCore, address adapterFactory) {
+        require(morphoCore != address(0), Errors.ZeroAddress());
+        require(adapterFactory != address(0), Errors.ZeroAddress());
+        MORPHO_CORE = IMorphoCore(morphoCore);
+        MORPHO_ADAPTER_FACTORY = IMorphoMarketV1AdapterV2Factory(adapterFactory);
         _disableInitializers();
     }
 
@@ -107,6 +133,33 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
     /// @inheritdoc IMorphoVault
     function setRewardTokens(address[] memory _rewardTokens) external onlyStrategyContainerOrHarvestManager {
         _setRewardTokens(_rewardTokens);
+    }
+
+    /// @inheritdoc IMorphoVault
+    function adapterAndMarketRegistry() external view returns (AdapterMarket[] memory) {
+        return adapterMarkets;
+    }
+
+    /// @inheritdoc IMorphoVault
+    function updateAdapterAndMarketRegistry(
+        AdapterMarket[] calldata newRegistry
+    ) external onlyRole(REGISTRY_MANAGER_ROLE) {
+        delete adapterMarkets;
+
+        address morphoVaultCached = morphoVault;
+        address underlyingAssetCached = underlyingAsset;
+        uint256 length = newRegistry.length;
+        for (uint256 i = 0; i < length; ++i) {
+            address adapter = newRegistry[i].adapter;
+            bytes32 marketId = newRegistry[i].marketId;
+            require(adapter != address(0), Errors.ZeroAddress());
+            _requireMarketAdapter(adapter);
+            require(IMorphoVaultV2(morphoVaultCached).isAdapter(adapter), AdapterNotEnabledOnVault(adapter));
+            (address loanToken) = abi.decode(_encodeMarketParams(marketId), (address));
+            require(loanToken == underlyingAssetCached, InvalidMarketId());
+            adapterMarkets.push(AdapterMarket(adapter, marketId));
+        }
+        emit AdapterAndMarketRegistryUpdated();
     }
 
     function _setRewardTokens(address[] memory _rewardTokens) private {
@@ -200,11 +253,115 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
             return;
         }
 
+        lpToWithdraw = _forceDeallocateIfNeeded(morphoVaultCached, lpToWithdraw);
         IERC4626(morphoVaultCached).redeem(lpToWithdraw, address(this), address(this));
 
         lastAssetsValue = IERC4626(morphoVaultCached).convertToAssets(
             IERC4626(morphoVaultCached).balanceOf(address(this))
         );
+    }
+
+    /// @dev Tops up the vault's withdrawable liquidity by force-deallocating from the registry, in order.
+    /// @return `lpToWithdraw` less the shares burnt as force-deallocation penalties.
+    function _forceDeallocateIfNeeded(address morphoVaultCached, uint256 lpToWithdraw) private returns (uint256) {
+        ForceDeallocateLocalVars memory vars;
+        vars.morphoVaultCached = morphoVaultCached;
+        vars.underlyingAssetCached = underlyingAsset;
+        vars.liquidity = lpToWithdraw;
+
+        if (_calculateNeedToDeallocate(vars) == 0) return lpToWithdraw;
+
+        (vars.liquidityAdapter, vars.liquidityMarketId, vars.liquidityMarketAvailable) = _getLiquidityMarket(
+            morphoVaultCached
+        );
+        vars.needToDeallocate = _calculateNeedToDeallocate(vars);
+
+        uint256 registryLength = adapterMarkets.length;
+        for (uint256 i = 0; i < registryLength && vars.needToDeallocate > 0; ++i) {
+            vars.adapter = adapterMarkets[i].adapter;
+            vars.marketId = adapterMarkets[i].marketId;
+            if (vars.adapter == vars.liquidityAdapter && vars.marketId == vars.liquidityMarketId) continue;
+
+            vars.freeLiquidity = _calculateMarketLiquidityAvailable(vars.adapter, vars.marketId);
+            if (vars.freeLiquidity == 0) continue;
+
+            if (vars.adapter != vars.penaltyAdapter) {
+                vars.penaltyAdapter = vars.adapter;
+                vars.penalty = IMorphoVaultV2(morphoVaultCached).forceDeallocatePenalty(vars.adapter);
+            }
+            vars.liquidity -= _forceDeallocateMarket(vars);
+
+            if (vars.marketId == vars.liquidityMarketId) {
+                vars.liquidityMarketAvailable = _calculateMarketLiquidityAvailable(
+                    vars.liquidityAdapter,
+                    vars.liquidityMarketId
+                );
+            }
+            vars.needToDeallocate = _calculateNeedToDeallocate(vars);
+        }
+        require(vars.needToDeallocate == 0, NotEnoughLiquidityToExit());
+        return vars.liquidity;
+    }
+
+    /// @return penaltyShares The vault shares burnt as the force-deallocation penalty.
+    function _forceDeallocateMarket(ForceDeallocateLocalVars memory vars) private returns (uint256 penaltyShares) {
+        uint256 assetsToDeallocate = Math.min(
+            vars.freeLiquidity,
+            Math.mulDiv(
+                vars.needToDeallocate,
+                FORCE_DEALLOCATE_PENALTY_SCALE,
+                FORCE_DEALLOCATE_PENALTY_SCALE + vars.penalty,
+                Math.Rounding.Ceil
+            )
+        );
+        return
+            IMorphoVaultV2(vars.morphoVaultCached).forceDeallocate(
+                vars.adapter,
+                _encodeMarketParams(vars.marketId),
+                assetsToDeallocate,
+                address(this)
+            );
+    }
+
+    /// @return Underlying assets the vault still lacks to pay `vars.liquidity` shares out.
+    function _calculateNeedToDeallocate(ForceDeallocateLocalVars memory vars) private view returns (uint256) {
+        uint256 positionSize = IERC4626(vars.morphoVaultCached).convertToAssets(vars.liquidity);
+        uint256 vaultAvailableLiquidity = IERC20(vars.underlyingAssetCached).balanceOf(vars.morphoVaultCached) +
+            vars.liquidityMarketAvailable;
+        return positionSize > vaultAvailableLiquidity ? positionSize - vaultAvailableLiquidity : 0;
+    }
+
+    /// @dev Reverts if the vault's liquidity adapter is not a Morpho market adapter.
+    function _getLiquidityMarket(
+        address morphoVaultCached
+    ) private view returns (address adapter, bytes32 marketId, uint256 available) {
+        adapter = IMorphoVaultV2(morphoVaultCached).liquidityAdapter();
+        if (adapter == address(0)) return (adapter, marketId, available);
+        _requireMarketAdapter(adapter);
+
+        marketId = keccak256(IMorphoVaultV2(morphoVaultCached).liquidityData());
+        available = _calculateMarketLiquidityAvailable(adapter, marketId);
+    }
+
+    /// @return availableLiquidity The vault's assets in the market that the market can pay out now.
+    function _calculateMarketLiquidityAvailable(
+        address adapter,
+        bytes32 marketId
+    ) private view returns (uint256 availableLiquidity) {
+        uint256 marketPosition = IMorphoMarketV1AdapterV2(adapter).expectedSupplyAssets(marketId);
+        (uint128 totalSupplyAssets, , uint128 totalBorrowAssets, , , ) = MORPHO_CORE.market(marketId);
+        uint256 freeLiquidity = uint256(totalSupplyAssets) - uint256(totalBorrowAssets);
+        return Math.min(marketPosition, freeLiquidity);
+    }
+
+    function _requireMarketAdapter(address adapter) private view {
+        require(MORPHO_ADAPTER_FACTORY.isMorphoMarketV1AdapterV2(adapter), AdapterNotFromFactory(adapter));
+    }
+
+    function _encodeMarketParams(bytes32 marketId) private view returns (bytes memory) {
+        (address loanToken, address collateralToken, address oracle, address irm, uint256 lltv) = MORPHO_CORE
+            .idToMarketParams(marketId);
+        return abi.encode(loanToken, collateralToken, oracle, irm, lltv);
     }
 
     function _emergencyExit(bytes32 toStateId, uint256 share) internal override {

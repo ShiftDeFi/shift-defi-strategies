@@ -11,13 +11,16 @@ import {UpgradeBase} from "./UpgradeBase.s.sol";
 ///         each proxy really is of the type it is listed under and deploys a dedicated implementation for it
 ///         (implementations are never shared between proxies).
 /// @dev Env vars, all optional comma-separated proxy lists:
-///        - CURVE_GAUGE_PROXIES, MORPHO_VAULT_PROXIES, FLUID_SUPPLY_PROXIES, AAVE_V3_SUPPLY_PROXIES.
+///        - CURVE_GAUGE_PROXIES, MORPHO_VAULT_PROXIES, FLUID_SUPPLY_PROXIES, AAVE_V3_SUPPLY_PROXIES;
+///        - MORPHO_CORE, MORPHO_ADAPTER_FACTORY: the chain's Morpho addresses, required with MORPHO_VAULT_PROXIES.
 abstract contract UpgradeStrategiesBase is UpgradeBase {
     struct StrategyProxies {
         address[] curveGauge;
         address[] morphoVault;
         address[] fluidSupply;
         address[] aaveV3Supply;
+        address morphoCore;
+        address morphoAdapterFactory;
     }
 
     function _readStrategyProxies() internal view returns (StrategyProxies memory proxies) {
@@ -26,6 +29,8 @@ abstract contract UpgradeStrategiesBase is UpgradeBase {
         proxies.morphoVault = vm.envOr("MORPHO_VAULT_PROXIES", ",", none);
         proxies.fluidSupply = vm.envOr("FLUID_SUPPLY_PROXIES", ",", none);
         proxies.aaveV3Supply = vm.envOr("AAVE_V3_SUPPLY_PROXIES", ",", none);
+        proxies.morphoCore = vm.envOr("MORPHO_CORE", address(0));
+        proxies.morphoAdapterFactory = vm.envOr("MORPHO_ADAPTER_FACTORY", address(0));
     }
 
     /// @notice Rejects any proxy listed under the wrong strategy type, which would brick it once upgraded.
@@ -59,7 +64,11 @@ abstract contract UpgradeStrategiesBase is UpgradeBase {
             upgrades[n++] = ProxyUpgrade("CurveGauge", proxies.curveGauge[i], address(new CurveGauge()));
         }
         for (uint256 i = 0; i < proxies.morphoVault.length; ++i) {
-            upgrades[n++] = ProxyUpgrade("MorphoVault", proxies.morphoVault[i], address(new MorphoVault()));
+            upgrades[n++] = ProxyUpgrade(
+                "MorphoVault",
+                proxies.morphoVault[i],
+                address(new MorphoVault(proxies.morphoCore, proxies.morphoAdapterFactory))
+            );
         }
         for (uint256 i = 0; i < proxies.fluidSupply.length; ++i) {
             upgrades[n++] = ProxyUpgrade("FluidSupply", proxies.fluidSupply[i], address(new FluidSupply()));

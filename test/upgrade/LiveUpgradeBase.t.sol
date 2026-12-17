@@ -21,6 +21,17 @@ import {UpgradeStrategiesBase} from "script/upgrade/UpgradeStrategiesBase.s.sol"
 
 import {BaseConfig} from "test/BaseConfig.sol";
 
+/// @dev Morpho vault V2 and market adapter getters only the tests read.
+interface IMorphoVaultV2Adapters {
+    function adapters(uint256 index) external view returns (address);
+    function adaptersLength() external view returns (uint256);
+}
+
+interface IMorphoMarketAdapterOrigin {
+    function morpho() external view returns (address);
+    function factory() external view returns (address);
+}
+
 /// @notice Exposes the upgrade scripts' internals so the tests run the exact calldata the Safes will sign.
 contract UpgradeStrategiesHarness is UpgradeStrategiesBase {
     function exposed_checkProxyKinds(StrategyProxies memory proxies) external view {
@@ -191,6 +202,26 @@ abstract contract LiveUpgradeBase is BaseConfig {
                 uint256 bitmask = IStrategyTemplate(allProxies[i]).stateBitmask(stateIds[j]);
                 assertNotEq(bitmask, 0);
                 assertFalse(bitmask.isTokenState() && (bitmask.isTargetState() || bitmask.isProtocolState()));
+            }
+        }
+    }
+
+    /// @dev The Morpho addresses are implementation immutables: they must read through each proxy and match what
+    ///      the proxy's own Morpho vault adapters report, not just the values the upgrade was configured with.
+    function test_Upgrade_MorphoImmutablesReadThroughProxy() public {
+        _upgrade();
+
+        for (uint256 i = 0; i < proxies.morphoVault.length; ++i) {
+            MorphoVault strategy = MorphoVault(proxies.morphoVault[i]);
+            IMorphoVaultV2Adapters vault = IMorphoVaultV2Adapters(strategy.morphoVault());
+            uint256 adaptersLength = vault.adaptersLength();
+            assertGt(adaptersLength, 0, vm.getLabel(address(strategy)));
+
+            for (uint256 j = 0; j < adaptersLength; ++j) {
+                IMorphoMarketAdapterOrigin adapter = IMorphoMarketAdapterOrigin(vault.adapters(j));
+                assertEq(address(strategy.MORPHO_CORE()), adapter.morpho(), vm.getLabel(address(strategy)));
+                assertEq(address(strategy.MORPHO_ADAPTER_FACTORY()), adapter.factory(), vm.getLabel(address(strategy)));
+                assertTrue(strategy.MORPHO_ADAPTER_FACTORY().isMorphoMarketV1AdapterV2(address(adapter)));
             }
         }
     }
