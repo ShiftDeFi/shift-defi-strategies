@@ -9,21 +9,6 @@ interface IMorphoVault {
         bytes32 marketId;
     }
 
-    struct ForceDeallocateLocalVars {
-        address morphoVaultCached;
-        address underlyingAssetCached;
-        address penaltyAdapter;
-        uint256 penalty;
-        uint256 liquidity;
-        address liquidityAdapter;
-        bytes32 liquidityMarketId;
-        uint256 liquidityMarketAvailable;
-        uint256 needToDeallocate;
-        address adapter;
-        bytes32 marketId;
-        uint256 freeLiquidity;
-    }
-
     struct AutomaticHarvestLocalVars {
         address morphoVaultCached;
         address underlyingAssetCached;
@@ -89,7 +74,7 @@ interface IMorphoVault {
     function manualClaim(address[] calldata tokens, uint256[] calldata amounts, bytes32[][] calldata proofs) external;
 
     /// @notice Returns the adapters and markets exit force-deallocates from, in the order it uses them.
-    /// @return The registry entries; adapter and market indices are array positions.
+    /// @return The registry entries, in the order exit force-deallocates from them.
     function adapterAndMarketRegistry() external view returns (AdapterMarket[] memory);
 
     /// @notice Replaces the registry, preserving input order. Only callable by role REGISTRY_MANAGER_ROLE

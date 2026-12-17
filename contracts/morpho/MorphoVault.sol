@@ -152,10 +152,9 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
         for (uint256 i = 0; i < length; ++i) {
             address adapter = newRegistry[i].adapter;
             bytes32 marketId = newRegistry[i].marketId;
-            require(adapter != address(0), Errors.ZeroAddress());
             _requireMarketAdapter(adapter);
             require(IMorphoVaultV2(morphoVaultCached).isAdapter(adapter), AdapterNotEnabledOnVault(adapter));
-            (address loanToken) = abi.decode(_encodeMarketParams(marketId), (address));
+            (address loanToken, , , , ) = MORPHO_CORE.idToMarketParams(marketId);
             require(loanToken == underlyingAssetCached, InvalidMarketId());
             adapterMarkets.push(AdapterMarket(adapter, marketId));
         }
@@ -264,70 +263,97 @@ contract MorphoVault is AccessControlUpgradeable, StrategyTemplate, IMorphoVault
     /// @dev Tops up the vault's withdrawable liquidity by force-deallocating from the registry, in order.
     /// @return `lpToWithdraw` less the shares burnt as force-deallocation penalties.
     function _forceDeallocateIfNeeded(address morphoVaultCached, uint256 lpToWithdraw) private returns (uint256) {
-        ForceDeallocateLocalVars memory vars;
-        vars.morphoVaultCached = morphoVaultCached;
-        vars.underlyingAssetCached = underlyingAsset;
-        vars.liquidity = lpToWithdraw;
+        address underlyingAssetCached = underlyingAsset;
 
-        if (_calculateNeedToDeallocate(vars) == 0) return lpToWithdraw;
+        if (_calculateNeedToDeallocate(morphoVaultCached, underlyingAssetCached, lpToWithdraw, 0) == 0) {
+            return lpToWithdraw;
+        }
 
-        (vars.liquidityAdapter, vars.liquidityMarketId, vars.liquidityMarketAvailable) = _getLiquidityMarket(
+        (address liquidityAdapter, bytes32 liquidityMarketId, uint256 liquidityMarketAvailable) = _getLiquidityMarket(
             morphoVaultCached
         );
-        vars.needToDeallocate = _calculateNeedToDeallocate(vars);
+        uint256 needToDeallocate = _calculateNeedToDeallocate(
+            morphoVaultCached,
+            underlyingAssetCached,
+            lpToWithdraw,
+            liquidityMarketAvailable
+        );
 
+        address penaltyAdapter;
+        uint256 penalty;
         uint256 registryLength = adapterMarkets.length;
-        for (uint256 i = 0; i < registryLength && vars.needToDeallocate > 0; ++i) {
-            vars.adapter = adapterMarkets[i].adapter;
-            vars.marketId = adapterMarkets[i].marketId;
-            if (vars.adapter == vars.liquidityAdapter && vars.marketId == vars.liquidityMarketId) continue;
+        for (uint256 i = 0; i < registryLength && needToDeallocate > 0; ++i) {
+            address adapter = adapterMarkets[i].adapter;
+            bytes32 marketId = adapterMarkets[i].marketId;
+            if (adapter == liquidityAdapter && marketId == liquidityMarketId) continue;
 
-            vars.freeLiquidity = _calculateMarketLiquidityAvailable(vars.adapter, vars.marketId);
-            if (vars.freeLiquidity == 0) continue;
+            uint256 freeLiquidity = _calculateMarketLiquidityAvailable(adapter, marketId);
+            if (freeLiquidity == 0) continue;
 
-            if (vars.adapter != vars.penaltyAdapter) {
-                vars.penaltyAdapter = vars.adapter;
-                vars.penalty = IMorphoVaultV2(morphoVaultCached).forceDeallocatePenalty(vars.adapter);
+            if (adapter != penaltyAdapter) {
+                penaltyAdapter = adapter;
+                penalty = IMorphoVaultV2(morphoVaultCached).forceDeallocatePenalty(adapter);
             }
-            vars.liquidity -= _forceDeallocateMarket(vars);
+            lpToWithdraw -= _forceDeallocateMarket(
+                morphoVaultCached,
+                adapter,
+                marketId,
+                freeLiquidity,
+                needToDeallocate,
+                penalty
+            );
 
-            if (vars.marketId == vars.liquidityMarketId) {
-                vars.liquidityMarketAvailable = _calculateMarketLiquidityAvailable(
-                    vars.liquidityAdapter,
-                    vars.liquidityMarketId
-                );
+            if (marketId == liquidityMarketId) {
+                liquidityMarketAvailable = _calculateMarketLiquidityAvailable(liquidityAdapter, liquidityMarketId);
             }
-            vars.needToDeallocate = _calculateNeedToDeallocate(vars);
+            needToDeallocate = _calculateNeedToDeallocate(
+                morphoVaultCached,
+                underlyingAssetCached,
+                lpToWithdraw,
+                liquidityMarketAvailable
+            );
         }
-        require(vars.needToDeallocate == 0, NotEnoughLiquidityToExit());
-        return vars.liquidity;
+        require(needToDeallocate == 0, NotEnoughLiquidityToExit());
+        return lpToWithdraw;
     }
 
     /// @return penaltyShares The vault shares burnt as the force-deallocation penalty.
-    function _forceDeallocateMarket(ForceDeallocateLocalVars memory vars) private returns (uint256 penaltyShares) {
+    function _forceDeallocateMarket(
+        address morphoVaultCached,
+        address adapter,
+        bytes32 marketId,
+        uint256 freeLiquidity,
+        uint256 needToDeallocate,
+        uint256 penalty
+    ) private returns (uint256 penaltyShares) {
         uint256 assetsToDeallocate = Math.min(
-            vars.freeLiquidity,
+            freeLiquidity,
             Math.mulDiv(
-                vars.needToDeallocate,
+                needToDeallocate,
                 FORCE_DEALLOCATE_PENALTY_SCALE,
-                FORCE_DEALLOCATE_PENALTY_SCALE + vars.penalty,
+                FORCE_DEALLOCATE_PENALTY_SCALE + penalty,
                 Math.Rounding.Ceil
             )
         );
         return
-            IMorphoVaultV2(vars.morphoVaultCached).forceDeallocate(
-                vars.adapter,
-                _encodeMarketParams(vars.marketId),
+            IMorphoVaultV2(morphoVaultCached).forceDeallocate(
+                adapter,
+                _encodeMarketParams(marketId),
                 assetsToDeallocate,
                 address(this)
             );
     }
 
-    /// @return Underlying assets the vault still lacks to pay `vars.liquidity` shares out.
-    function _calculateNeedToDeallocate(ForceDeallocateLocalVars memory vars) private view returns (uint256) {
-        uint256 positionSize = IERC4626(vars.morphoVaultCached).convertToAssets(vars.liquidity);
-        uint256 vaultAvailableLiquidity = IERC20(vars.underlyingAssetCached).balanceOf(vars.morphoVaultCached) +
-            vars.liquidityMarketAvailable;
+    /// @return Underlying assets the vault still lacks to pay `liquidity` shares out.
+    function _calculateNeedToDeallocate(
+        address morphoVaultCached,
+        address underlyingAssetCached,
+        uint256 liquidity,
+        uint256 liquidityMarketAvailable
+    ) private view returns (uint256) {
+        uint256 positionSize = IERC4626(morphoVaultCached).convertToAssets(liquidity);
+        uint256 vaultAvailableLiquidity = IERC20(underlyingAssetCached).balanceOf(morphoVaultCached) +
+            liquidityMarketAvailable;
         return positionSize > vaultAvailableLiquidity ? positionSize - vaultAvailableLiquidity : 0;
     }
 

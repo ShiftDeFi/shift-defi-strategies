@@ -7,8 +7,6 @@ import {IERC20Metadata} from "@openzeppelin/contracts/interfaces/IERC20Metadata.
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-import {Errors} from "@shift-defi/core/libraries/Errors.sol";
-
 import {IMorphoVault} from "contracts/interfaces/IMorphoVault.sol";
 
 import {IMorphoCore} from "contracts/dependencies/morpho/IMorphoCore.sol";
@@ -78,7 +76,7 @@ abstract contract MorphoVaultForceDeallocateTest is MorphoVaultBase {
         IMorphoVault.AdapterMarket[] memory registry = _vaultRegistry(morphoVault);
         registry[0].adapter = address(0);
 
-        vm.expectRevert(Errors.ZeroAddress.selector);
+        vm.expectRevert(abi.encodeWithSelector(IMorphoVault.AdapterNotFromFactory.selector, address(0)));
         _setRegistry(registry);
     }
 
