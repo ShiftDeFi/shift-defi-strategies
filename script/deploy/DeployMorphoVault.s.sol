@@ -9,6 +9,8 @@ contract DeployMorphoVault is DeployBase {
     address public merkleClaimer = vm.envAddress("MERKLE_CLAIMER");
     address public merkleDistributor = vm.envAddress("MORPHO_MERKLE_DISTRIBUTOR");
     address public morphoVault = vm.envAddress("MORPHO_VAULT");
+    address public morphoCore = vm.envAddress("MORPHO_CORE");
+    address public morphoAdapterFactory = vm.envAddress("MORPHO_ADAPTER_FACTORY");
     address public strategyContainer = vm.envAddress("STRATEGY_CONTAINER");
 
     uint256 public constant ENTER_MAX_SLIPPAGE = 5e16; // 5%
@@ -28,7 +30,7 @@ contract DeployMorphoVault is DeployBase {
         });
 
         vm.startBroadcast();
-        address implementation = address(new MorphoVault());
+        address implementation = address(new MorphoVault(morphoCore, morphoAdapterFactory));
         _proxifyWithSalt(
             implementation,
             abi.encodeWithSelector(

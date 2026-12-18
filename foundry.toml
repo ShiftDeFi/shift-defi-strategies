@@ -11,6 +11,11 @@ deny = "notes"
 optimizer = true
 optimizer-runs = 20
 
+# MorphoVault exceeds EIP-170 without via-IR; the other strategies keep the
+# legacy pipeline they were deployed with.
+additional_compiler_profiles = [{ name = "via-ir", via_ir = true }]
+compilation_restrictions = [{ paths = "contracts/morpho/MorphoVault.sol", via_ir = true }]
+
 # Tests and scripts only compile with via-IR. Separate out/cache paths keep the
 # plain build of contracts/ from invalidating the via-IR cache, and vice versa.
 [profile.ir]

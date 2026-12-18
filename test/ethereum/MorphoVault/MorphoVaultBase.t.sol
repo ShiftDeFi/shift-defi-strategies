@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/interfaces/IERC20Metadata.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 import {IStrategyTemplate} from "@shift-defi/core/interfaces/IStrategyTemplate.sol";
 
@@ -20,6 +21,7 @@ abstract contract MorphoVaultBase is EthContext {
     IStrategyTemplate internal morphoVaultStrategy;
     address internal underlyingAsset;
     address internal morphoVault;
+    address internal registryManager;
 
     uint256 internal constant ENTER_AMOUNT = 100_000;
     uint256 internal constant NAV_TOLERANCE_PCT = 2e14; // 0.02%
@@ -37,11 +39,12 @@ abstract contract MorphoVaultBase is EthContext {
 
     bytes32 internal constant UNDERLYING_ASSET_STATE_ID = keccak256("UNDERLYING_ASSET_STATE_ID");
     bytes32 internal constant MORPHO_VAULT_STATE_ID = keccak256("MORPHO_VAULT_STATE_ID");
+    bytes32 internal constant REGISTRY_MANAGER_ROLE = keccak256("REGISTRY_MANAGER_ROLE");
 
     function setUp() public virtual override {
         super.setUp();
 
-        address implementation = address(new MorphoVault());
+        address implementation = address(new MorphoVault(MORPHO_CORE, MORPHO_ADAPTER_FACTORY));
         morphoVaultStrategy = IStrategyTemplate(
             _proxify(
                 implementation,
@@ -61,6 +64,10 @@ abstract contract MorphoVaultBase is EthContext {
         underlyingAsset = IERC4626(morphoVault).asset();
 
         vm.label(address(morphoVaultStrategy), "MORPHO_VAULT_STRATEGY");
+
+        registryManager = makeAddr("REGISTRY_MANAGER");
+        vm.prank(roles.defaultAdmin);
+        IAccessControl(address(morphoVaultStrategy)).grantRole(REGISTRY_MANAGER_ROLE, registryManager);
 
         address[] memory inputTokens = new address[](1);
         inputTokens[0] = underlyingAsset;

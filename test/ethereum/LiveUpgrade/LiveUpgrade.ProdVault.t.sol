@@ -29,6 +29,8 @@ contract LiveUpgradeProdVaultEthereumTest is LiveTimelockUpgradeBase {
         proxies.curveGauge.push(CURVE_GAUGE_RLUSD);
         proxies.morphoVault.push(MORPHO_VAULT_PYUSD);
         proxies.morphoVault.push(MORPHO_VAULT_RLUSD);
+        proxies.morphoCore = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
+        proxies.morphoAdapterFactory = 0x32BB1c0D48D8b1B3363e86eeB9A0300BAd61ccc1;
     }
 
     /// @dev Scheduled in tx 0xed3bdcc515edecce76bbaeccb638a9f26c879b0f66263650da496f1094ad0ede.

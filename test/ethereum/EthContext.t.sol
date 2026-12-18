@@ -54,6 +54,10 @@ contract EthContext is BaseConfig {
     address internal constant MORPHO_SENTORA_PYUSD = 0xb576765fB15505433aF24FEe2c0325895C559FB2;
     address internal constant MORPHO_SENTORA_RLUSD = 0x6dC58a0FdfC8D694e571DC59B9A52EEEa780E6bf;
     address internal constant MORPHO_MERKLE_DISTRIBUTOR = 0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae;
+    address internal constant MORPHO_CORE = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
+    address internal constant MORPHO_ADAPTER_FACTORY = 0x32BB1c0D48D8b1B3363e86eeB9A0300BAd61ccc1;
+    /// @dev Allocator of both Sentora vaults, enabled before `ETH_FORK_BLOCK`.
+    address internal constant MORPHO_SENTORA_ALLOCATOR = 0x9e396dE3312D373b87F9BD8763fb48184b42aac0;
 
     // Compound V3 addresses
     address internal constant USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7;

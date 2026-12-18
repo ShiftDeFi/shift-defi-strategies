@@ -15,7 +15,7 @@ setup:
     git config core.hooksPath .githooks
     @forge --version | grep -q "{{forge_version}}" || echo "warning: forge is not v{{forge_version}}; run 'foundryup -i v{{forge_version}}'"
 
-# Compile contracts/ with size check, as deployed (no via-IR)
+# Compile contracts/ with size check, as deployed (via-IR only where foundry.toml restricts it)
 build *args:
     forge build contracts --sizes "$@"
 

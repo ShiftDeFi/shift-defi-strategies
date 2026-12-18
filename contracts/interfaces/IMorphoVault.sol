@@ -4,6 +4,11 @@ pragma solidity ^0.8.28;
 interface IMorphoVault {
     // ---- Structs ----
 
+    struct AdapterMarket {
+        address adapter;
+        bytes32 marketId;
+    }
+
     struct AutomaticHarvestLocalVars {
         address morphoVaultCached;
         address underlyingAssetCached;
@@ -39,11 +44,16 @@ interface IMorphoVault {
     // ---- Events ----
 
     event RewardTokensUpdated(address[] rewardTokens);
+    event AdapterAndMarketRegistryUpdated();
 
     // ---- Errors ----
 
     error RewardTokenMatchesUnderlyingAsset();
     error RewardTokenMatchesMorphoVault();
+    error NotEnoughLiquidityToExit();
+    error AdapterNotFromFactory(address adapter);
+    error AdapterNotEnabledOnVault(address adapter);
+    error InvalidMarketId();
 
     // ---- Functions ----
 
@@ -62,4 +72,14 @@ interface IMorphoVault {
     /// @param amounts The amounts of the tokens
     /// @param proofs The proofs of the merkle proofs
     function manualClaim(address[] calldata tokens, uint256[] calldata amounts, bytes32[][] calldata proofs) external;
+
+    /// @notice Returns the adapters and markets exit force-deallocates from, in the order it uses them.
+    /// @return The registry entries, in the order exit force-deallocates from them.
+    function adapterAndMarketRegistry() external view returns (AdapterMarket[] memory);
+
+    /// @notice Replaces the registry, preserving input order. Only callable by role REGISTRY_MANAGER_ROLE
+    /// @dev Every adapter must come from the Morpho adapter factory and be enabled on the vault, and every
+    ///      market's loan token must be the underlying asset. An empty array clears the registry.
+    /// @param newRegistry The adapters and markets, in the order exit force-deallocates from them.
+    function updateAdapterAndMarketRegistry(AdapterMarket[] calldata newRegistry) external;
 }
